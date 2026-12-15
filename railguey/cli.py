@@ -177,9 +177,19 @@ def variables(workspace, service):
 @click.argument("service")
 @click.argument("key")
 @click.argument("value")
-def variable_set(workspace, service, key, value):
-    """Set an environment variable on a Railway service."""
-    _output(_run(tools.variable_set(workspace, service, key, value)))
+@click.option("--deploy", is_flag=True, help="Allow Railway to redeploy after the change.")
+def variable_set(workspace, service, key, value, deploy):
+    """Set an environment variable on a Railway service. Default: no redeploy."""
+    _output(_run(tools.variable_set(workspace, service, key, value, skip_deploys=not deploy)))
+
+
+@main.command("variable-delete")
+@click.argument("workspace")
+@click.argument("service")
+@click.argument("key")
+def variable_delete(workspace, service, key):
+    """Delete one environment variable. Does not print the value."""
+    _output(_run(tools.variable_delete(workspace, service, key)))
 
 
 @main.command()
@@ -195,6 +205,36 @@ def services(workspace):
 def redeploy(workspace, service):
     """Redeploy the latest deployment (rebuilds from source)."""
     _output(_run(tools.redeploy(workspace, service)))
+
+
+@main.command()
+@click.argument("workspace")
+@click.argument("service")
+@click.option("--replicas", required=True, type=int, help="Replica count (0 = scale to zero).")
+@click.option(
+    "--account",
+    default="greenmark",
+    show_default=True,
+    help="Named account in ~/.railguey/accounts.json",
+)
+def scale(workspace, service, replicas, account):
+    """Set replica count for a service via serviceInstanceUpdate.
+
+    Uses the railguey account token (not `railway` CLI). 0 replicas is quarantine.
+    """
+    # Railway rejects numReplicas=0. Empty region map removes all replicas.
+    region_id = "us-east4-eqdc4a"
+    region_map = {} if replicas == 0 else {region_id: {"numReplicas": replicas}}
+    _output(
+        _run(
+            tools.service_update(
+                workspace,
+                service,
+                account=account,
+                multi_region_config=region_map,
+            )
+        )
+    )
 
 
 @main.command()
@@ -394,6 +434,36 @@ def deployments(workspace, service, limit):
 def rollback(workspace, service, deployment_id):
     """Roll back a service to a specific deployment."""
     _output(_run(tools.rollback(workspace, service, deployment_id)))
+
+
+@main.command("deployment-stop")
+@click.argument("workspace")
+@click.argument("service")
+@click.option("--deployment-id", default=None, help="Specific deployment. Default: latest SUCCESS.")
+@click.option(
+    "--account",
+    default="greenmark",
+    show_default=True,
+    help="Named account in ~/.railguey/accounts.json (Bearer fallback).",
+)
+def deployment_stop(workspace, service, deployment_id, account):
+    """Stop a running deployment. Does not delete the service."""
+    _output(_run(tools.deployment_stop(workspace, service, deployment_id, account)))
+
+
+@main.command("deployment-remove")
+@click.argument("workspace")
+@click.argument("service")
+@click.option("--deployment-id", default=None, help="Specific deployment. Default: latest SUCCESS.")
+@click.option(
+    "--account",
+    default="greenmark",
+    show_default=True,
+    help="Named account in ~/.railguey/accounts.json (Bearer fallback).",
+)
+def deployment_remove(workspace, service, deployment_id, account):
+    """Remove a deployment from history. Does not delete the service."""
+    _output(_run(tools.deployment_remove(workspace, service, deployment_id, account)))
 
 
 @main.command("service-info")

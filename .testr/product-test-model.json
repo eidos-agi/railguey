@@ -1,0 +1,41 @@
+{
+  "description": "bootstrapped by shipr (sibling ensure)",
+  "evidence_paths": [
+    "test output / junit / coverage when configured"
+  ],
+  "learning_questions": [
+    "What failed that the ship path assumed green?",
+    "Which test should become a shipr proof_command?",
+    "What is flaky vs broken?"
+  ],
+  "memory_paths": {
+    "attempts_dir": ".testr/test-attempts",
+    "model": ".testr/product-test-model.json"
+  },
+  "methods_source": "bootstrapped-by-shipr",
+  "product_id": "railguey",
+  "project_root": "/Users/dshanklinbv/repos-eidos-agi/railguey",
+  "purpose": "Tell AI agents how this product is proven. Store repeatable test config and attempt ledgers. Does not execute tests.",
+  "related_operators": [
+    "shipr"
+  ],
+  "related_shipr": {
+    "loaded": true,
+    "model_path": ".shipr/product-release-model.json",
+    "note": "shipr should use these test_commands as proof_commands when shipping",
+    "operator": "shipr"
+  },
+  "role": "ai_config_and_memory",
+  "schema_version": 1,
+  "test_commands": [
+    "python -m pytest -q",
+    "python -m ruff check .",
+    "python -m ruff format --check .",
+    "python tools/marketplace_publish.py check \u003cplugin\u003e --source \u003csource-repo\u003e",
+    "codex plugin list --marketplace eidos-agi",
+    "codex plugin add \u003cplugin\u003e@eidos-agi",
+    "verify README, changelog, and release notes match artifact version"
+  ],
+  "test_suites": [],
+  "updated_at": "2026-08-19T19:45:03.457959Z"
+}

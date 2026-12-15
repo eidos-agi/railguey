@@ -356,10 +356,16 @@ async def variables(workspace: str, service: str) -> dict:
     return {"variables": result.get("variables", {}), "service": service}
 
 
-async def variable_set(workspace: str, service: str, key: str, value: str) -> dict:
-    """Set an environment variable on a Railway service (triggers redeploy).
+async def variable_set(
+    workspace: str,
+    service: str,
+    key: str,
+    value: str,
+    skip_deploys: bool = True,
+) -> dict:
+    """Set an environment variable on a Railway service.
 
-    Pure GraphQL — no CLI needed.
+    skip_deploys defaults True so a variable change does not wake a box.
     """
     token = _load_token(workspace)
     project = await _resolve_project(token)
@@ -389,12 +395,54 @@ async def variable_set(workspace: str, service: str, key: str, value: str) -> di
                 "serviceId": service_id,
                 "name": key,
                 "value": value,
+                "skipDeploys": skip_deploys,
             }
         },
     )
     if "error" in result:
         return result
-    return {"set": True, "key": key, "service": service}
+    return {"set": True, "key": key, "service": service, "skipDeploys": skip_deploys}
+
+
+async def variable_delete(
+    workspace: str,
+    service: str,
+    key: str,
+) -> dict:
+    """Delete one environment variable. Does not print the value."""
+    token = _load_token(workspace)
+    project = await _resolve_project(token)
+    if "error" in project:
+        return project
+    project_id = project.get("projectId")
+    environment_id = project.get("environmentId")
+    if not project_id or not environment_id:
+        return {"error": "Could not resolve projectId/environmentId from token"}
+
+    service_id = await _resolve_service_id(token, project_id, service)
+    if not service_id:
+        return {"error": f"Service '{service}' not found in project"}
+
+    query = """
+    mutation variableDelete($input: VariableDeleteInput!) {
+      variableDelete(input: $input)
+    }
+    """
+    result = await _gql(
+        token,
+        query,
+        {
+            "input": {
+                "environmentId": environment_id,
+                "projectId": project_id,
+                "serviceId": service_id,
+                "name": key,
+            }
+        },
+    )
+    if "error" in result:
+        return result
+    return {"deleted": True, "key": key, "service": service}
 
 
 async def app_create(
@@ -933,6 +981,116 @@ async def rollback(workspace: str, service: str, deployment_id: str) -> dict:
     }
     """
     return await _gql(token, query, {"id": deployment_id})
+
+
+async def _deployment_mutation(
+    workspace: str,
+    service: str,
+    mutation_name: str,
+    deployment_id: Optional[str] = None,
+    account: Optional[str] = None,
+    prefer_success: bool = True,
+) -> dict:
+    """Run a deploymentStop/deploymentRemove-style mutation.
+
+    Project token first (same as restart). Bearer fallback for account tokens.
+    If deployment_id is omitted, pick the latest SUCCESS deploy when
+    prefer_success is True, else the latest deploy of any status.
+    """
+    token = _load_token(workspace)
+    project = await _resolve_project(token)
+    if "error" in project:
+        return project
+    project_id = project.get("projectId")
+    if not project_id:
+        return {"error": "Could not resolve projectId from token"}
+
+    service_id = await _resolve_service_id(token, project_id, service)
+    if not service_id:
+        return {"error": f"Service '{service}' not found in project"}
+
+    if not deployment_id:
+        dep_query = """
+        query deployments($input: DeploymentListInput!, $first: Int) {
+          deployments(input: $input, first: $first) {
+            edges { node { id status } }
+          }
+        }
+        """
+        dep_result = await _gql(
+            token,
+            dep_query,
+            {"input": {"projectId": project_id, "serviceId": service_id}, "first": 20},
+        )
+        if "error" in dep_result:
+            return dep_result
+        edges = dep_result.get("deployments", {}).get("edges", [])
+        nodes = [e.get("node", {}) for e in edges]
+        if prefer_success:
+            chosen = next((n for n in nodes if n.get("status") == "SUCCESS"), None)
+        else:
+            chosen = nodes[0] if nodes else None
+        if not chosen:
+            return {"error": f"No stoppable deployment found for service '{service}'"}
+        deployment_id = chosen["id"]
+
+    query = f"""
+    mutation {mutation_name}($id: String!) {{
+      {mutation_name}(id: $id)
+    }}
+    """
+    result = await _gql(token, query, {"id": deployment_id})
+    if "error" in result:
+        try:
+            user_token = _load_user_token(account)
+        except ValueError:
+            return result
+        bearer = await _gql_bearer(user_token, query, {"id": deployment_id})
+        if "error" in bearer:
+            return {
+                "error": "GraphQL error",
+                "project_token": result,
+                "account_token": bearer,
+            }
+        result = bearer
+
+    return {
+        "ok": True,
+        "mutation": mutation_name,
+        "service": service,
+        "serviceId": service_id,
+        "deploymentId": deployment_id,
+        "result": result.get(mutation_name),
+    }
+
+
+async def deployment_stop(
+    workspace: str,
+    service: str,
+    deployment_id: Optional[str] = None,
+    account: Optional[str] = None,
+) -> dict:
+    """Stop a running deployment. Service record stays."""
+    return await _deployment_mutation(
+        workspace, service, "deploymentStop", deployment_id, account, prefer_success=True
+    )
+
+
+async def deployment_remove(
+    workspace: str,
+    service: str,
+    deployment_id: Optional[str] = None,
+    account: Optional[str] = None,
+) -> dict:
+    """Remove a deployment from history. Service record stays."""
+    return await _deployment_mutation(
+        workspace,
+        service,
+        "deploymentRemove",
+        deployment_id,
+        account,
+        prefer_success=True,
+    )
 
 
 async def service_info(workspace: str, service: str) -> dict:
@@ -1835,6 +1993,10 @@ async def service_update(
     num_replicas: Optional[int] = None,
     restart_policy_type: Optional[str] = None,
     restart_policy_max_retries: Optional[int] = None,
+    account: Optional[str] = None,
+    multi_region_config: Optional[dict] = None,
+    sleep_application: Optional[bool] = None,
+    cron_schedule: Optional[str] = None,
 ) -> dict:
     """Update service instance settings (healthcheck, commands, region, replicas, etc.).
 
@@ -1863,6 +2025,9 @@ async def service_update(
         "num_replicas": "numReplicas",
         "restart_policy_type": "restartPolicyType",
         "restart_policy_max_retries": "restartPolicyMaxRetries",
+        "multi_region_config": "multiRegionConfig",
+        "sleep_application": "sleepApplication",
+        "cron_schedule": "cronSchedule",
     }
     local_vars = {
         "healthcheck_path": healthcheck_path,
@@ -1873,6 +2038,9 @@ async def service_update(
         "num_replicas": num_replicas,
         "restart_policy_type": restart_policy_type,
         "restart_policy_max_retries": restart_policy_max_retries,
+        "multi_region_config": multi_region_config,
+        "sleep_application": sleep_application,
+        "cron_schedule": cron_schedule,
     }
     gql_input = {}
     for snake, camel in field_map.items():
@@ -1901,7 +2069,7 @@ async def service_update(
 
     # Step 2: Find an account token for Bearer auth (project tokens can't run this mutation)
     try:
-        user_token = _load_user_token()
+        user_token = _load_user_token(account)
     except ValueError:
         return {
             "error": (
